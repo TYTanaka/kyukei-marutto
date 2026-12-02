@@ -1218,3 +1218,186 @@ body {
 .timeline-item-passed .timeline-meta {
   color: var(--text-faint);
 }
+
+/* ---------- v2.2 additions ---------- */
+
+/* ページ全体の横スクロール禁止（はみ出しの最終ガード） */
+html,
+body {
+  overflow-x: clip;
+}
+
+/* 渋滞発生中の状態表示 */
+.operation-congestion {
+  margin: 16px 0 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  color: var(--red);
+  font-size: 14px;
+  font-weight: 700;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.operation-congestion-detail {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-sub);
+}
+
+/* 音声案内のモック行 */
+.message-voice {
+  margin: -8px 0 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  font-size: 14px;
+  color: var(--text-sub);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.message-voice-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--sky);
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 999px;
+  padding: 3px 10px;
+  white-space: nowrap;
+}
+
+/* 自分のドライバー報告 */
+.badge-user-report {
+  background: var(--violet);
+  color: #0b1526;
+}
+
+.rest-report {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.btn-report {
+  background: transparent;
+  color: var(--violet);
+  border-color: var(--violet);
+  min-height: 48px;
+  flex-shrink: 0;
+}
+
+.btn-report:hover:not(:disabled) {
+  background: rgba(167, 139, 250, 0.12);
+}
+
+.rest-report-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+  flex: 1;
+  min-width: 180px;
+}
+
+/* ---------- Responsive: スマホ幅の総点検 ---------- */
+
+@media (max-width: 480px) {
+  .header-inner {
+    padding: 12px 16px;
+    gap: 12px;
+  }
+
+  .brand-sub {
+    font-size: 13px;
+  }
+
+  .demo-badge {
+    font-size: 13px;
+    flex: 1 1 100%;
+  }
+
+  .card-title {
+    font-size: 18px;
+  }
+
+  .plan-head,
+  .rest-head,
+  .timer-head {
+    flex-wrap: wrap;
+  }
+
+  .plan-entry {
+    gap: 12px;
+  }
+
+  .plan-entry-label {
+    min-width: 48px;
+    padding: 4px 6px;
+  }
+
+  .plan-entry-name {
+    font-size: 18px;
+  }
+
+  .operation-route-main {
+    font-size: 17px;
+  }
+
+  .timer-ring-value {
+    font-size: 28px;
+  }
+
+  .btn {
+    font-size: 15px;
+    padding: 12px 12px;
+  }
+
+  .message {
+    font-size: 15px;
+    padding: 12px;
+  }
+
+  .message-voice {
+    font-size: 13px;
+  }
+
+  .list-title {
+    font-size: 18px;
+  }
+
+  .spot-eta strong {
+    font-size: 20px;
+  }
+
+  .spot-name {
+    font-size: 18px;
+  }
+
+  .rest-report {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .rest-report-note {
+    min-width: 0;
+  }
+
+  .app-footer {
+    padding: 16px;
+  }
+}

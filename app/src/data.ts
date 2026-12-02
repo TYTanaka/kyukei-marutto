@@ -31,6 +31,8 @@ export interface Spot {
 export const LIMIT_MIN = 240;
 /** 430休憩の所要時間 */
 export const REST_MIN = 30;
+/** 事故渋滞シミュレーションで到着予測が遅れる分数 */
+export const CONGESTION_DELAY_MIN = 25;
 /** 初期状態の連続運転経過（2時間40分） */
 export const INITIAL_ELAPSED_MIN = 160;
 /** 出発時刻 21:00（分換算） */
@@ -215,6 +217,10 @@ export interface EvaluatedSpot {
  * 走行して時間を進めると eta は減り、到着絶対時刻（現在時刻 + eta）は不変。
  * eta が0以下になった候補は「通過済み」として候補外になる。
  *
+ * 渋滞遅延 delayMin が有効な間は、通過済みでない候補の到着予測だけが
+ * delayMin 分後ろ倒しになる（絶対到着時刻もその分ずれる）。
+ * 通過済みの判定は遅延なしの物理的な位置関係で行う。
+ *
  * おすすめ判定: 期限内に到着でき、満車でなく、通過してもいない候補の中から
  * 「空き予測の良さ × 10 + 休憩の質タグ数」で最も高いものを選ぶ。
  */
@@ -224,12 +230,14 @@ export function evaluateSpots(
   fullIds: ReadonlySet<string>,
   addedPosById: ReadonlyMap<string, number>,
   remaining: number,
+  delayMin: number = 0,
 ): EvaluatedSpot[] {
   return spots
     .map((spot) => {
       const pos = spotPosition(spot, addedPosById);
-      const eta = pos - driveProgress;
-      const passed = eta <= 0;
+      const rawEta = pos - driveProgress;
+      const passed = rawEta <= 0;
+      const eta = passed ? rawEta : rawEta + delayMin;
       const availability: Availability = fullIds.has(spot.id)
         ? 'full'
         : spot.availability;

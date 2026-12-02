@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   AVAILABILITY_META,
   CATEGORY_LABEL,
+  CONGESTION_DELAY_MIN,
   INITIAL_CLOCK_ABS,
   INITIAL_ELAPSED_MIN,
   INITIAL_SPOTS,
@@ -23,6 +24,8 @@ import {
 interface SimMessage {
   kind: 'info' | 'warn' | 'success';
   text: string;
+  /** プラン変更時にあわせて表示する音声案内のモック文 */
+  voice?: string;
 }
 
 interface RestState {
@@ -45,6 +48,12 @@ interface SimState {
   addedPosById: ReadonlyMap<string, number>;
   message: SimMessage | null;
   rest: RestState | null;
+  /** 事故渋滞による到着予測の遅れ（分）。0 = 渋滞なし */
+  congestionDelay: number;
+  /** 自分がドライバー報告をしたスポットのID */
+  userReports: ReadonlySet<string>;
+  /** 現在の休憩で報告済みか（1回の休憩につき1回まで） */
+  restReportDone: boolean;
 }
 
 const INITIAL_STATE: SimState = {
@@ -56,6 +65,9 @@ const INITIAL_STATE: SimState = {
   addedPosById: new Map(),
   message: null,
   rest: null,
+  congestionDelay: 0,
+  userReports: new Set(),
+  restReportDone: false,
 };
 
 /** 中継輸送の交替拠点コンセプトの一文（SG拠点に表示） */
@@ -142,6 +154,27 @@ function TruckIcon() {
   );
 }
 
+function SpeakerIcon() {
+  return (
+    <svg
+      width={14}
+      height={14}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable={false}
+    >
+      <path d="M11 5L6 9H3v6h3l5 4z" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M18.4 5.6a9 9 0 0 1 0 12.8" />
+    </svg>
+  );
+}
+
 function SwapIcon() {
   return (
     <svg
@@ -176,7 +209,7 @@ function Header() {
           <div>
             <h1 className="brand-name">休憩まるっと</h1>
             <p className="brand-sub">
-              トラックドライバーの休憩候補ナビ
+              長距離・路線便ドライバーの休憩候補ナビ
             </p>
           </div>
         </div>
@@ -334,7 +367,16 @@ function PlanCard({
 
 /* ---------- Rest card ---------- */
 
-function RestCard({ rest }: { rest: RestState }) {
+function RestCard({
+  rest,
+  reported,
+  onReport,
+}: {
+  rest: RestState;
+  /** この休憩で報告済みか */
+  reported: boolean;
+  onReport: () => void;
+}) {
   const doneMin = REST_MIN - rest.remainingMin;
   const pct = Math.round((doneMin / REST_MIN) * 100);
   return (
@@ -364,6 +406,21 @@ function RestCard({ rest }: { rest: RestState }) {
       <p className="rest-note">
         「時間を進める（+30分）」で休憩が進みます。休憩が終わると430タイマーがリセットされます。
       </p>
+      <div className="rest-report">
+        <button
+          type="button"
+          className="btn btn-report"
+          onClick={onReport}
+          disabled={reported}
+        >
+          {reported ? '報告済みです' : 'この場所を報告する'}
+        </button>
+        <p className="rest-report-note">
+          {reported
+            ? '報告ありがとうございます。あなたの報告が候補カードに反映されました。'
+            : '停まってみた様子を後続のドライバーへ共有できます（1回の休憩につき1回まで）。'}
+        </p>
+      </div>
     </section>
   );
 }
@@ -450,10 +507,13 @@ function OperationCard({
   elapsed,
   remaining,
   currentClock,
+  congestionDelay,
 }: {
   elapsed: number;
   remaining: number;
   currentClock: string;
+  /** 事故渋滞による到着予測の遅れ（分）。0 = 渋滞なし */
+  congestionDelay: number;
 }) {
   return (
     <section className="card operation-card" aria-label="運行状況と430タイマー">
@@ -468,6 +528,14 @@ function OperationCard({
         </p>
         <p className="operation-now">現在 {currentClock}</p>
       </div>
+      {congestionDelay > 0 && (
+        <p className="operation-congestion" role="status">
+          渋滞発生中：到着予測 +{congestionDelay}分
+          <span className="operation-congestion-detail">
+            事故渋滞のため、この先の候補すべての到着が遅れています
+          </span>
+        </p>
+      )}
       <TimerRing elapsed={elapsed} remaining={remaining} />
       <p className="operation-background">{BACKGROUND_NOTE}</p>
     </section>
@@ -564,19 +632,23 @@ function RouteTimeline({
 function Controls({
   onAdvance,
   onFull,
+  onCongestion,
   onReport,
   onReset,
   canAdvance,
   canFull,
+  congestionActive,
   reportDone,
   resting,
 }: {
   onAdvance: () => void;
   onFull: () => void;
+  onCongestion: () => void;
   onReport: () => void;
   onReset: () => void;
   canAdvance: boolean;
   canFull: boolean;
+  congestionActive: boolean;
   reportDone: boolean;
   resting: boolean;
 }) {
@@ -603,6 +675,16 @@ function Controls({
         <button
           type="button"
           className="btn btn-secondary"
+          onClick={onCongestion}
+          disabled={congestionActive || resting}
+        >
+          {congestionActive
+            ? `渋滞発生中（到着+${CONGESTION_DELAY_MIN}分）`
+            : `事故渋滞が発生（到着+${CONGESTION_DELAY_MIN}分）`}
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary"
           onClick={onReport}
           disabled={reportDone || resting}
         >
@@ -613,7 +695,7 @@ function Controls({
         </button>
       </div>
       <p className="controls-note">
-        面接での説明用に、時間経過・満車・新しい報告を再現するボタンです。
+        面接での説明用に、時間経過・満車・事故渋滞・新しい報告を再現するボタンです。
       </p>
     </section>
   );
@@ -627,15 +709,19 @@ function SpotCard({
   isPlanTarget,
   arrivalClock,
   remaining,
+  userReported,
 }: {
   e: EvaluatedSpot;
   isRecommended: boolean;
   isPlanTarget: boolean;
   arrivalClock: string;
   remaining: number;
+  /** 自分がドライバー報告をしたスポットか */
+  userReported: boolean;
 }) {
   const spot = e.spot;
   const avail = AVAILABILITY_META[e.availability];
+  const reportCount = (spot.reports?.count ?? 0) + (userReported ? 1 : 0);
   const className = [
     'spot-card',
     `spot-card-cat-${spot.category}`,
@@ -651,6 +737,9 @@ function SpotCard({
       <div className="spot-head">
         <h3 className="spot-name">{spot.name}</h3>
         <div className="spot-badges">
+          {userReported && (
+            <span className="badge badge-user-report">あなたの報告</span>
+          )}
           {spot.id === REPORT_SPOT.id && (
             <span className="badge badge-new">新着</span>
           )}
@@ -687,9 +776,10 @@ function SpotCard({
       </div>
 
       {spot.basis && <p className="spot-basis">根拠：{spot.basis}</p>}
-      {spot.reports && (
+      {(spot.reports || userReported) && (
         <p className="spot-basis spot-basis-report">
-          根拠：ドライバー報告 {spot.reports.count}件 ・ {spot.reports.freshness}
+          根拠：ドライバー報告 {reportCount}件 ・{' '}
+          {userReported ? 'たった今（あなたの報告）' : spot.reports?.freshness}
         </p>
       )}
 
@@ -748,8 +838,16 @@ export default function App() {
         state.fullIds,
         state.addedPosById,
         remaining,
+        state.congestionDelay,
       ),
-    [spots, state.driveProgress, state.fullIds, state.addedPosById, remaining],
+    [
+      spots,
+      state.driveProgress,
+      state.fullIds,
+      state.addedPosById,
+      remaining,
+      state.congestionDelay,
+    ],
   );
 
   const recommendation = useMemo(
@@ -832,6 +930,7 @@ export default function App() {
       nextFull,
       state.addedPosById,
       remaining,
+      state.congestionDelay,
     );
     const nextRec = pickRecommendation(nextEvaluated);
     setState((s) => ({
@@ -842,8 +941,74 @@ export default function App() {
         text: nextRec
           ? `${oldName}が満車予測になりました。代わりに${nextRec.spot.name}をおすすめします — ${shortReason(nextRec)}`
           : `${oldName}が満車予測になりました。期限内に到着できる空き候補がありません。安全な場所で早めの休憩を検討してください。`,
+        ...(nextRec
+          ? {
+              voice: `プランを変更しました。次の候補は${nextRec.spot.name}です`,
+            }
+          : {}),
       },
     }));
+  };
+
+  const handleCongestion = () => {
+    if (state.rest || state.congestionDelay > 0) return;
+    // 渋滞を入れた後のプランを先に計算し、組み替えの有無で文言を変える
+    const nextEvaluated = evaluateSpots(
+      spots,
+      state.driveProgress,
+      state.fullIds,
+      state.addedPosById,
+      remaining,
+      CONGESTION_DELAY_MIN,
+    );
+    const nextPlanSpot = nextEvaluated.find((e) => e.spot.isPlan);
+    const nextPlanValid =
+      nextPlanSpot !== undefined &&
+      !nextPlanSpot.passed &&
+      nextPlanSpot.reachable &&
+      nextPlanSpot.availability !== 'full';
+    const nextPrimary = nextPlanValid
+      ? nextPlanSpot
+      : pickRecommendation(nextEvaluated);
+    const oldPrimary = planPrimary;
+    const planSwitched =
+      (oldPrimary?.spot.id ?? null) !== (nextPrimary?.spot.id ?? null);
+    const base = `事故渋滞のため、到着予測が+${CONGESTION_DELAY_MIN}分遅れました。`;
+    const text = planSwitched && oldPrimary && nextPrimary
+      ? `${base}${oldPrimary.spot.name}は430期限に間に合わなくなったため、プランを${nextPrimary.spot.name}に変更しました（変更は運行管理者にも通知されます）`
+      : nextPrimary
+        ? `${base}プラン（${nextPrimary.spot.name}）は変更なく、期限内に到着できます`
+        : `${base}期限内に到着できる候補がなくなりました。安全な場所で早めの休憩を検討してください。`;
+    setState((s) => ({
+      ...s,
+      congestionDelay: CONGESTION_DELAY_MIN,
+      message: {
+        kind: 'warn',
+        text,
+        ...(planSwitched && nextPrimary
+          ? {
+              voice: `プランを変更しました。次の候補は${nextPrimary.spot.name}です`,
+            }
+          : {}),
+      },
+    }));
+  };
+
+  const handleUserReport = () => {
+    setState((s) => {
+      if (!s.rest || s.restReportDone) return s;
+      const nextReports = new Set(s.userReports);
+      nextReports.add(s.rest.spotId);
+      return {
+        ...s,
+        userReports: nextReports,
+        restReportDone: true,
+        message: {
+          kind: 'success',
+          text: '報告ありがとうございます。この場所は、近くを通る「休憩が近い」ドライバーにだけ表示されます',
+        },
+      };
+    });
   };
 
   const handleReport = () => {
@@ -872,6 +1037,7 @@ export default function App() {
         ...s,
         clockAbs: s.clockAbs + target.eta,
         driveProgress: target.pos,
+        restReportDone: false,
         rest: {
           spotId: target.spot.id,
           spotName: target.spot.name,
@@ -891,7 +1057,13 @@ export default function App() {
     <div className="app">
       <Header />
       <main className="layout">
-        {state.rest && <RestCard rest={state.rest} />}
+        {state.rest && (
+          <RestCard
+            rest={state.rest}
+            reported={state.restReportDone}
+            onReport={handleUserReport}
+          />
+        )}
         <div className="layout-left">
           <PlanCard
             planSpot={planSpot}
@@ -907,14 +1079,17 @@ export default function App() {
             elapsed={elapsed}
             remaining={remaining}
             currentClock={currentClock}
+            congestionDelay={state.congestionDelay}
           />
           <Controls
             onAdvance={handleAdvance}
             onFull={handleFull}
+            onCongestion={handleCongestion}
             onReport={handleReport}
             onReset={handleReset}
             canAdvance={state.rest !== null || remaining > 0}
             canFull={recommendation !== null}
+            congestionActive={state.congestionDelay > 0}
             reportDone={state.reportAdded}
             resting={state.rest !== null}
           />
@@ -927,12 +1102,23 @@ export default function App() {
 
         <div className="layout-right">
           {state.message && (
-            <p
-              className={`message message-${state.message.kind}`}
-              role="status"
-            >
-              {state.message.text}
-            </p>
+            <>
+              <p
+                className={`message message-${state.message.kind}`}
+                role="status"
+              >
+                {state.message.text}
+              </p>
+              {state.message.voice && (
+                <p className="message-voice">
+                  <span className="message-voice-label">
+                    <SpeakerIcon />
+                    音声案内
+                  </span>
+                  『{state.message.voice}』
+                </p>
+              )}
+            </>
           )}
 
           <section aria-label="休憩候補の一覧">
@@ -955,6 +1141,7 @@ export default function App() {
                   isPlanTarget={e.spot.id === planPrimary?.spot.id}
                   arrivalClock={formatClock(state.clockAbs + e.eta)}
                   remaining={remaining}
+                  userReported={state.userReports.has(e.spot.id)}
                 />
               ))}
             </div>
@@ -968,6 +1155,13 @@ export default function App() {
         </p>
         <p>
           違法駐車エリアは候補に含めない設計です。合法的に停められる選択肢を広げることで、休憩したくても停められない状況を減らすことを目指しています。
+        </p>
+        <p>
+          運転中は画面操作をせず、プラン変更などを音声でお知らせする想定です。
+        </p>
+        <p>
+          制作：React +
+          TypeScript（状態遷移でプランを自動再計算するコンセプト実装です）
         </p>
       </footer>
     </div>
