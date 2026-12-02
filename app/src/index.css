@@ -358,6 +358,7 @@ body {
   display: flex;
   gap: 16px;
   align-items: flex-start;
+  flex-wrap: wrap;
 }
 
 .plan-entry-label {
@@ -380,6 +381,7 @@ body {
 }
 
 .plan-entry-body {
+  flex: 1;
   min-width: 0;
 }
 
@@ -401,12 +403,19 @@ body {
 }
 
 .plan-relay {
-  margin: 8px 0 0;
+  /* ラベル列に縛られず、カード幅いっぱいの独立した1行ブロックとして出す */
+  flex: 1 1 100%;
+  margin: 0;
   font-size: 14px;
   color: var(--amber-bright);
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.plan-relay-text {
+  flex: 1;
+  min-width: 0;
 }
 
 .plan-empty {
@@ -825,7 +834,16 @@ body {
 }
 
 .spot-card-out {
-  opacity: 0.55;
+  opacity: 0.72;
+}
+
+/* 候補外でも本文・理由文は1段濃くして読めるコントラストを保つ */
+.spot-card-out .spot-basis {
+  color: var(--text-sub);
+}
+
+.spot-card-out .spot-reason-out {
+  color: var(--text);
 }
 
 .spot-card-full {
@@ -1183,6 +1201,15 @@ body {
   color: var(--text-faint);
 }
 
+/* 凡例は項目（記号＋ラベル）単位でのみ折り返す */
+.legend-item {
+  white-space: nowrap;
+}
+
+.legend-sep {
+  margin: 0 4px;
+}
+
 .spot-basis {
   margin: 8px 0 0;
   font-size: 12px;
@@ -1200,7 +1227,11 @@ body {
 }
 
 .spot-card-passed {
-  opacity: 0.5;
+  opacity: 0.65;
+}
+
+.spot-card-passed .spot-basis {
+  color: var(--text-sub);
 }
 
 .spot-passed-label {
@@ -1329,6 +1360,12 @@ body {
   .demo-badge {
     font-size: 13px;
     flex: 1 1 100%;
+  }
+
+  /* 「です」だけが2行目に残らないよう、少し小さくし行バランスを取る */
+  .demo-badge-detail {
+    font-size: 11px;
+    text-wrap: balance;
   }
 
   .card-title {

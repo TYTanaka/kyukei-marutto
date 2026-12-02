@@ -263,12 +263,6 @@ function PlanEntry({
             ` ・ 到着後も430期限まで${formatDuration(margin)}の余裕`}
         </p>
         {reason && <p className="plan-entry-reason">{reason}</p>}
-        {e.spot.category === 'sg' && (
-          <p className="plan-relay">
-            <SwapIcon />
-            {RELAY_NOTE}
-          </p>
-        )}
         {onStartRest && (
           <button
             type="button"
@@ -280,6 +274,12 @@ function PlanEntry({
           </button>
         )}
       </div>
+      {e.spot.category === 'sg' && (
+        <p className="plan-relay">
+          <SwapIcon />
+          <span className="plan-relay-text">{RELAY_NOTE}</span>
+        </p>
+      )}
     </div>
   );
 }
@@ -1129,8 +1129,20 @@ export default function App() {
               </span>
             </h2>
             <p className="list-legend">
-              空き予測の凡例：◎ 空きに余裕 ／ ○ 空きあり ／ △ 混雑 ／ ×
-              満車予測
+              空き予測の凡例：
+              <span className="legend-item">◎ 空きに余裕</span>
+              <span className="legend-sep" aria-hidden="true">
+                ／
+              </span>
+              <span className="legend-item">○ 空きあり</span>
+              <span className="legend-sep" aria-hidden="true">
+                ／
+              </span>
+              <span className="legend-item">△ 混雑</span>
+              <span className="legend-sep" aria-hidden="true">
+                ／
+              </span>
+              <span className="legend-item">× 満車予測</span>
             </p>
             <div className="spot-list">
               {evaluated.map((e) => (
