@@ -3,18 +3,24 @@ export type SpotType = 'sapa' | 'sg' | 'report';
 export type SpotCategory = 'sapa' | 'sg' | 'store' | 'report';
 export type Availability = 'best' | 'good' | 'busy' | 'full';
 
+export interface Quality {
+  label: string;
+  /** 営業時間などの併記（食堂・シャワー・入浴など） */
+  hours?: string;
+}
+
 export interface Spot {
   id: string;
   name: string;
-  /** カード上の補足表記（仮称など） */
-  nameNote?: string;
   type: SpotType;
   /** 表示用カテゴリ（アイコン・色分け） */
   category: SpotCategory;
   /** 初期状態（シミュレーション開始時点）での「到着まで」分数 */
   etaBase: number;
   availability: Availability;
-  qualities: string[];
+  qualities: Quality[];
+  /** 空き予測の根拠の一言（ドライバー報告スポットは reports 側で表現） */
+  basis?: string;
   /** ドライバー報告スポットのみ */
   reports?: { count: number; freshness: string };
   /** 本日の休憩プランの行き先 */
@@ -23,10 +29,14 @@ export interface Spot {
 
 /** 430休憩ルール: 連続運転4時間（240分）まで */
 export const LIMIT_MIN = 240;
+/** 430休憩の所要時間 */
+export const REST_MIN = 30;
 /** 初期状態の連続運転経過（2時間40分） */
 export const INITIAL_ELAPSED_MIN = 160;
 /** 出発時刻 21:00（分換算） */
 export const DEPARTURE_MIN = 21 * 60;
+/** 初期状態の現在時刻（絶対分）: 12/1 23:40 */
+export const INITIAL_CLOCK_ABS = DEPARTURE_MIN + INITIAL_ELAPSED_MIN;
 
 export const TYPE_LABEL: Record<SpotType, string> = {
   sapa: 'SA・PA',
@@ -59,7 +69,8 @@ export const INITIAL_SPOTS: Spot[] = [
     category: 'sapa',
     etaBase: 15,
     availability: 'busy',
-    qualities: ['トイレ', '大型車マス'],
+    qualities: [{ label: 'トイレ' }, { label: '大型車マス' }],
+    basis: '金曜深夜は混雑する傾向（実績ベース）',
   },
   {
     id: 'ebina',
@@ -68,17 +79,27 @@ export const INITIAL_SPOTS: Spot[] = [
     category: 'sapa',
     etaBase: 25,
     availability: 'good',
-    qualities: ['食堂', 'シャワー', 'トイレ', '大型車マス'],
+    qualities: [
+      { label: '食堂', hours: '7:00〜22:00' },
+      { label: 'シャワー', hours: '24時間' },
+      { label: 'トイレ' },
+      { label: '大型車マス' },
+    ],
+    basis: '同時刻の実績では空きあり',
   },
   {
     id: 'sg-atsugi',
-    name: 'SG営業所（厚木）',
-    nameNote: '※仮称',
+    name: 'SG営業所（厚木エリア）',
     type: 'sg',
     category: 'sg',
     etaBase: 35,
     availability: 'best',
-    qualities: ['仮眠室あり', 'シャワー', 'トイレ'],
+    qualities: [
+      { label: '仮眠室あり', hours: '24時間' },
+      { label: 'シャワー', hours: '24時間' },
+      { label: 'トイレ' },
+    ],
+    basis: '自社拠点のため駐車枠を確保できる想定',
   },
   {
     id: 'nakai',
@@ -87,7 +108,8 @@ export const INITIAL_SPOTS: Spot[] = [
     category: 'sapa',
     etaBase: 40,
     availability: 'full',
-    qualities: ['トイレ'],
+    qualities: [{ label: 'トイレ' }],
+    basis: '同時刻の実績では満車',
   },
   {
     id: 'report-conveni',
@@ -96,7 +118,7 @@ export const INITIAL_SPOTS: Spot[] = [
     category: 'store',
     etaBase: 50,
     availability: 'good',
-    qualities: ['トイレ', '大型車マス'],
+    qualities: [{ label: 'トイレ' }, { label: '大型車マス' }],
     reports: { count: 12, freshness: '8分前' },
   },
   {
@@ -106,7 +128,14 @@ export const INITIAL_SPOTS: Spot[] = [
     category: 'sapa',
     etaBase: 60,
     availability: 'best',
-    qualities: ['仮眠可', '食堂', 'シャワー', 'トイレ'],
+    qualities: [
+      { label: '仮眠可' },
+      { label: '食堂', hours: '24時間' },
+      { label: 'シャワー', hours: '6:00〜25:00' },
+      { label: '入浴', hours: '10:00〜24:00' },
+      { label: 'トイレ' },
+    ],
+    basis: '先週金曜の同時刻も空きあり（実績ベース）',
     isPlan: true,
   },
   {
@@ -116,7 +145,13 @@ export const INITIAL_SPOTS: Spot[] = [
     category: 'sapa',
     etaBase: 95,
     availability: 'best',
-    qualities: ['食堂', 'シャワー', '静か', 'トイレ'],
+    qualities: [
+      { label: '食堂', hours: '24時間' },
+      { label: 'シャワー', hours: '6:00〜25:00' },
+      { label: '静か' },
+      { label: 'トイレ' },
+    ],
+    basis: '同時刻の実績では空きあり',
   },
 ];
 
@@ -128,9 +163,17 @@ export const REPORT_SPOT: Spot = {
   category: 'report',
   etaBase: 45,
   availability: 'best',
-  qualities: ['静か', 'トイレ', '大型車マス'],
+  qualities: [{ label: '静か' }, { label: 'トイレ' }, { label: '大型車マス' }],
   reports: { count: 3, freshness: 'たった今' },
 };
+
+/** スポットのルート上の位置（出発からの走行累計分） */
+export function spotPosition(
+  spot: Spot,
+  addedPosById: ReadonlyMap<string, number>,
+): number {
+  return addedPosById.get(spot.id) ?? INITIAL_ELAPSED_MIN + spot.etaBase;
+}
 
 /** 分 → 「◯時間◯分」表記 */
 export function formatDuration(min: number): string {
@@ -141,48 +184,61 @@ export function formatDuration(min: number): string {
   return `${h}時間${m}分`;
 }
 
-/** 0:00起点の分 → 時刻表記（24時以降は「翌」を付ける） */
+/**
+ * 0:00起点の絶対分 → 日付つき時刻表記。
+ * シナリオは 12/1 出発なので day 0 = 12/1、day 1 = 12/2。
+ * 例: 1420 → 「12/1 23:40」、1480 → 「12/2 0:40」
+ */
 export function formatClock(absMin: number): string {
   const day = Math.floor(absMin / 1440);
-  const within = absMin % 1440;
+  const within = absMin - day * 1440;
   const h = Math.floor(within / 60);
   const m = within % 60;
-  const body = `${h}:${String(m).padStart(2, '0')}`;
-  return day > 0 ? `翌${body}` : body;
+  return `12/${1 + day} ${h}:${String(m).padStart(2, '0')}`;
 }
 
 export interface EvaluatedSpot {
   spot: Spot;
+  /** ルート上の位置（出発からの走行累計分） */
+  pos: number;
+  /** 現在位置から到着まで（分）。通過済みは0以下 */
   eta: number;
+  /** 到着時刻が現在時刻を過ぎた（通過してしまった）候補 */
+  passed: boolean;
   availability: Availability;
   reachable: boolean;
   score: number;
 }
 
 /**
- * おすすめ判定: 期限内に到着でき、満車でない候補の中から
+ * 候補の評価: 到着までの分数は「スポットの位置 − 現在の走行位置」で決まる。
+ * 走行して時間を進めると eta は減り、到着絶対時刻（現在時刻 + eta）は不変。
+ * eta が0以下になった候補は「通過済み」として候補外になる。
+ *
+ * おすすめ判定: 期限内に到着でき、満車でなく、通過してもいない候補の中から
  * 「空き予測の良さ × 10 + 休憩の質タグ数」で最も高いものを選ぶ。
  */
 export function evaluateSpots(
   spots: Spot[],
-  advances: number,
+  driveProgress: number,
   fullIds: ReadonlySet<string>,
-  addedAdvanceById: ReadonlyMap<string, number>,
+  addedPosById: ReadonlyMap<string, number>,
   remaining: number,
 ): EvaluatedSpot[] {
   return spots
     .map((spot) => {
-      const addedAt = addedAdvanceById.get(spot.id) ?? 0;
-      const eta = Math.max(5, spot.etaBase - 30 * (advances - addedAt));
+      const pos = spotPosition(spot, addedPosById);
+      const eta = pos - driveProgress;
+      const passed = eta <= 0;
       const availability: Availability = fullIds.has(spot.id)
         ? 'full'
         : spot.availability;
-      const reachable = eta <= remaining;
+      const reachable = !passed && eta <= remaining;
       const score =
         AVAILABILITY_META[availability].score * 10 + spot.qualities.length;
-      return { spot, eta, availability, reachable, score };
+      return { spot, pos, eta, passed, availability, reachable, score };
     })
-    .sort((a, b) => a.eta - b.eta);
+    .sort((a, b) => a.pos - b.pos);
 }
 
 export function pickRecommendation(
@@ -229,7 +285,9 @@ export function recommendationReason(e: EvaluatedSpot): string {
   }
   const avail = AVAILABILITY_META[e.availability];
   const qualityText =
-    q.length > 0 ? `${q.join('・')}が利用できます` : '休憩設備があります';
+    q.length > 0
+      ? `${q.map((x) => x.label).join('・')}が利用できます`
+      : '休憩設備があります';
   return `空き予測${avail.symbol}（${avail.label}）。${qualityText}`;
 }
 
@@ -239,5 +297,5 @@ export function shortReason(e: EvaluatedSpot): string {
   if (e.spot.type === 'report')
     return 'ドライバーの報告で空き予測◎が届いています';
   const avail = AVAILABILITY_META[e.availability];
-  return `空き予測${avail.symbol}で、${e.spot.qualities.join('・')}が利用できます`;
+  return `空き予測${avail.symbol}で、${e.spot.qualities.map((x) => x.label).join('・')}が利用できます`;
 }

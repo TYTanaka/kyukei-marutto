@@ -2,11 +2,12 @@ import { useMemo, useState } from 'react';
 import {
   AVAILABILITY_META,
   CATEGORY_LABEL,
-  DEPARTURE_MIN,
+  INITIAL_CLOCK_ABS,
   INITIAL_ELAPSED_MIN,
   INITIAL_SPOTS,
   LIMIT_MIN,
   REPORT_SPOT,
+  REST_MIN,
   evaluateSpots,
   formatClock,
   formatDuration,
@@ -24,24 +25,45 @@ interface SimMessage {
   text: string;
 }
 
+interface RestState {
+  spotId: string;
+  spotName: string;
+  /** 休憩の残り時間（分） */
+  remainingMin: number;
+}
+
 interface SimState {
-  advances: number;
+  /** 現在時刻（絶対分） */
+  clockAbs: number;
+  /** 現在位置（出発からの走行累計分） */
+  driveProgress: number;
+  /** 前回の休憩からの連続運転経過（分） */
+  elapsed430: number;
   fullIds: ReadonlySet<string>;
   reportAdded: boolean;
-  addedAdvanceById: ReadonlyMap<string, number>;
+  /** 途中追加されたスポットのルート上の位置 */
+  addedPosById: ReadonlyMap<string, number>;
   message: SimMessage | null;
+  rest: RestState | null;
 }
 
 const INITIAL_STATE: SimState = {
-  advances: 0,
+  clockAbs: INITIAL_CLOCK_ABS,
+  driveProgress: INITIAL_ELAPSED_MIN,
+  elapsed430: INITIAL_ELAPSED_MIN,
   fullIds: new Set(),
   reportAdded: false,
-  addedAdvanceById: new Map(),
+  addedPosById: new Map(),
   message: null,
+  rest: null,
 };
 
 /** 中継輸送の交替拠点コンセプトの一文（SG拠点に表示） */
 const RELAY_NOTE = '中継輸送の交替拠点としても使える想定';
+
+/** 課題の背景（430タイマーカードに表示） */
+const BACKGROUND_NOTE =
+  '背景：全国のSA・PAの約6割で大型車の駐車マスが飽和状態 — 休憩したくても停められないのが現場の課題です';
 
 /* ---------- Icons (inline SVG, 装飾用) ---------- */
 
@@ -169,18 +191,26 @@ function Header() {
   );
 }
 
-/* ---------- Plan card (Feature A) ---------- */
+/* ---------- Plan card ---------- */
 
 function PlanEntry({
   label,
   e,
-  currentAbsMin,
+  clockAbs,
   remaining,
+  reason,
+  onStartRest,
+  restDisabled,
 }: {
   label: string;
   e: EvaluatedSpot;
-  currentAbsMin: number;
+  clockAbs: number;
   remaining: number;
+  /** 第1候補のみ: おすすめ理由 */
+  reason?: string;
+  /** 第1候補のみ: 「ここで休憩する」 */
+  onStartRest?: () => void;
+  restDisabled?: boolean;
 }) {
   const margin = remaining - e.eta;
   return (
@@ -195,15 +225,26 @@ function PlanEntry({
           </span>
         </p>
         <p className="plan-entry-meta">
-          到着 {formatClock(currentAbsMin + e.eta)}（あと{e.eta}分）
+          到着 {formatClock(clockAbs + e.eta)}（あと{e.eta}分）
           {label === '第1候補' &&
             ` ・ 到着後も430期限まで${formatDuration(margin)}の余裕`}
         </p>
+        {reason && <p className="plan-entry-reason">{reason}</p>}
         {e.spot.category === 'sg' && (
           <p className="plan-relay">
             <SwapIcon />
             {RELAY_NOTE}
           </p>
+        )}
+        {onStartRest && (
+          <button
+            type="button"
+            className="btn btn-rest"
+            onClick={onStartRest}
+            disabled={restDisabled}
+          >
+            ここで休憩する
+          </button>
         )}
       </div>
     </div>
@@ -215,22 +256,30 @@ function PlanCard({
   primary,
   backup,
   changed,
-  currentAbsMin,
+  clockAbs,
   remaining,
+  onStartRest,
+  resting,
 }: {
   planSpot: EvaluatedSpot | undefined;
   primary: EvaluatedSpot | null;
   backup: EvaluatedSpot | null;
   changed: boolean;
-  currentAbsMin: number;
+  clockAbs: number;
   remaining: number;
+  onStartRest: (e: EvaluatedSpot) => void;
+  resting: boolean;
 }) {
-  const changeReason =
-    planSpot && planSpot.availability === 'full'
-      ? `${planSpot.spot.name}が満車予測になったため、プランを変更しました`
-      : planSpot
-        ? `${planSpot.spot.name}が430期限に間に合わなくなったため、プランを変更しました`
-        : null;
+  const notifyNote = '（変更は運行管理者にも通知されます）';
+  const changeReason = !planSpot
+    ? null
+    : planSpot.availability === 'full'
+      ? `${planSpot.spot.name}が満車予測になったため、プランを変更しました${notifyNote}`
+      : planSpot.passed
+        ? `${planSpot.spot.name}を通過したため、プランを変更しました${notifyNote}`
+        : !planSpot.reachable
+          ? `${planSpot.spot.name}が430期限に間に合わなくなったため、プランを変更しました${notifyNote}`
+          : null;
   return (
     <section
       className={`card plan-card${changed ? ' plan-card-changed' : ''}`}
@@ -244,6 +293,10 @@ function PlanCard({
           <span className="badge badge-plan-ok">出発前プラン</span>
         )}
       </div>
+      <p className="plan-shared">
+        <span className="plan-shared-dot" aria-hidden="true" />
+        運行管理者と共有中
+      </p>
       {changed && changeReason && (
         <p className="plan-change-reason">{changeReason}</p>
       )}
@@ -252,14 +305,17 @@ function PlanCard({
           <PlanEntry
             label="第1候補"
             e={primary}
-            currentAbsMin={currentAbsMin}
+            clockAbs={clockAbs}
             remaining={remaining}
+            reason={recommendationReason(primary)}
+            onStartRest={() => onStartRest(primary)}
+            restDisabled={resting}
           />
           {backup && (
             <PlanEntry
               label="振替"
               e={backup}
-              currentAbsMin={currentAbsMin}
+              clockAbs={clockAbs}
               remaining={remaining}
             />
           )}
@@ -271,6 +327,42 @@ function PlanCard({
       )}
       <p className="plan-note">
         出発前に休憩場所を運行計画へ組み込む想定です。状況が変われば自動で組み替えます。
+      </p>
+    </section>
+  );
+}
+
+/* ---------- Rest card ---------- */
+
+function RestCard({ rest }: { rest: RestState }) {
+  const doneMin = REST_MIN - rest.remainingMin;
+  const pct = Math.round((doneMin / REST_MIN) * 100);
+  return (
+    <section className="card rest-card" aria-label="休憩中">
+      <div className="rest-head">
+        <h2 className="card-title rest-title">休憩中：{rest.spotName}</h2>
+        <span className="badge badge-rest">休憩中</span>
+      </div>
+      <p className="rest-count">
+        休憩の残り時間 <strong>{rest.remainingMin}分</strong>／{REST_MIN}分
+      </p>
+      <div
+        className="rest-progress"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={REST_MIN}
+        aria-valuenow={doneMin}
+        aria-label={`休憩 ${doneMin}分 経過、残り ${rest.remainingMin}分`}
+      >
+        <div className="rest-progress-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <p className="rest-hint">
+        {rest.remainingMin > 5
+          ? '残り5分になったら、出発準備を始めるのが目安です。'
+          : 'まもなく出発の目安です。忘れ物がないか確認しましょう。'}
+      </p>
+      <p className="rest-note">
+        「時間を進める（+30分）」で休憩が進みます。休憩が終わると430タイマーがリセットされます。
       </p>
     </section>
   );
@@ -299,6 +391,9 @@ function TimerRing({
         <p className="timer-label">430休憩まで（連続運転の上限）</p>
         <p className={`timer-level timer-level-${level}`}>{levelLabel}</p>
       </div>
+      <p className="timer-note">
+        430休憩＝4時間運転ごとに30分の休憩が必要なルール（改善基準告示）
+      </p>
       <div
         className="timer-ring-wrap"
         role="progressbar"
@@ -374,6 +469,7 @@ function OperationCard({
         <p className="operation-now">現在 {currentClock}</p>
       </div>
       <TimerRing elapsed={elapsed} remaining={remaining} />
+      <p className="operation-background">{BACKGROUND_NOTE}</p>
     </section>
   );
 }
@@ -389,10 +485,57 @@ function RouteTimeline({
   recommendedId: string | null;
   currentClock: string;
 }) {
+  const passedItems = evaluated.filter((e) => e.passed);
+  const upcomingItems = evaluated.filter((e) => !e.passed);
+  const renderSpot = (e: EvaluatedSpot) => {
+    const state = e.passed
+      ? 'passed'
+      : !e.reachable
+        ? 'out'
+        : e.availability === 'full'
+          ? 'full'
+          : e.spot.id === recommendedId
+            ? 'recommended'
+            : 'normal';
+    return (
+      <li key={e.spot.id} className={`timeline-item timeline-item-${state}`}>
+        <span
+          className={`timeline-dot timeline-dot-${state} timeline-dot-cat-${e.spot.category}`}
+          aria-hidden="true"
+        />
+        <div className="timeline-body">
+          <p className="timeline-name">
+            {e.spot.name}
+            {e.spot.id === recommendedId && (
+              <span className="timeline-rec">おすすめ</span>
+            )}
+            {e.spot.id === REPORT_SPOT.id && (
+              <span className="timeline-new">新着</span>
+            )}
+          </p>
+          <p className="timeline-meta">
+            {e.passed ? (
+              '通過済み'
+            ) : (
+              <>
+                あと{e.eta}分 ・{' '}
+                {!e.reachable
+                  ? '期限に間に合わない'
+                  : e.availability === 'full'
+                    ? '満車予測'
+                    : `空き予測 ${AVAILABILITY_META[e.availability].symbol}`}
+              </>
+            )}
+          </p>
+        </div>
+      </li>
+    );
+  };
   return (
     <section className="card timeline-card" aria-label="ルート模式図">
       <h2 className="card-title">ルート模式図</h2>
       <ol className="timeline">
+        {passedItems.map(renderSpot)}
         <li className="timeline-item timeline-item-now">
           <span className="timeline-dot timeline-dot-now" aria-hidden="true" />
           <div className="timeline-body">
@@ -403,45 +546,7 @@ function RouteTimeline({
             <p className="timeline-meta">{currentClock} ・ 東名高速を走行中</p>
           </div>
         </li>
-        {evaluated.map((e) => {
-          const state = !e.reachable
-            ? 'out'
-            : e.availability === 'full'
-              ? 'full'
-              : e.spot.id === recommendedId
-                ? 'recommended'
-                : 'normal';
-          return (
-            <li
-              key={e.spot.id}
-              className={`timeline-item timeline-item-${state}`}
-            >
-              <span
-                className={`timeline-dot timeline-dot-${state} timeline-dot-cat-${e.spot.category}`}
-                aria-hidden="true"
-              />
-              <div className="timeline-body">
-                <p className="timeline-name">
-                  {e.spot.name}
-                  {e.spot.id === recommendedId && (
-                    <span className="timeline-rec">おすすめ</span>
-                  )}
-                  {e.spot.id === REPORT_SPOT.id && (
-                    <span className="timeline-new">新着</span>
-                  )}
-                </p>
-                <p className="timeline-meta">
-                  あと{e.eta}分 ・{' '}
-                  {!e.reachable
-                    ? '期限に間に合わない'
-                    : e.availability === 'full'
-                      ? '満車予測'
-                      : `空き予測 ${AVAILABILITY_META[e.availability].symbol}`}
-                </p>
-              </div>
-            </li>
-          );
-        })}
+        {upcomingItems.map(renderSpot)}
         <li className="timeline-item timeline-item-goal">
           <span className="timeline-dot timeline-dot-goal" aria-hidden="true" />
           <div className="timeline-body">
@@ -464,6 +569,7 @@ function Controls({
   canAdvance,
   canFull,
   reportDone,
+  resting,
 }: {
   onAdvance: () => void;
   onFull: () => void;
@@ -472,6 +578,7 @@ function Controls({
   canAdvance: boolean;
   canFull: boolean;
   reportDone: boolean;
+  resting: boolean;
 }) {
   return (
     <section className="card controls-card" aria-label="シミュレーション操作">
@@ -489,7 +596,7 @@ function Controls({
           type="button"
           className="btn btn-secondary"
           onClick={onFull}
-          disabled={!canFull}
+          disabled={!canFull || resting}
         >
           おすすめ候補が満車になった
         </button>
@@ -497,7 +604,7 @@ function Controls({
           type="button"
           className="btn btn-secondary"
           onClick={onReport}
-          disabled={reportDone}
+          disabled={reportDone || resting}
         >
           {reportDone ? 'ドライバー報告は到着済み' : 'ドライバー報告が届いた'}
         </button>
@@ -532,7 +639,8 @@ function SpotCard({
   const className = [
     'spot-card',
     `spot-card-cat-${spot.category}`,
-    !e.reachable ? 'spot-card-out' : '',
+    e.passed ? 'spot-card-passed' : '',
+    !e.passed && !e.reachable ? 'spot-card-out' : '',
     e.reachable && e.availability === 'full' ? 'spot-card-full' : '',
     isRecommended ? 'spot-card-recommended' : '',
   ]
@@ -541,12 +649,7 @@ function SpotCard({
   return (
     <article className={className}>
       <div className="spot-head">
-        <h3 className="spot-name">
-          {spot.name}
-          {spot.nameNote && (
-            <span className="spot-name-note">{spot.nameNote}</span>
-          )}
-        </h3>
+        <h3 className="spot-name">{spot.name}</h3>
         <div className="spot-badges">
           {spot.id === REPORT_SPOT.id && (
             <span className="badge badge-new">新着</span>
@@ -563,10 +666,16 @@ function SpotCard({
       </div>
 
       <div className="spot-main">
-        <p className="spot-eta">
-          あと <strong>{e.eta}分</strong>
-          <span className="spot-arrival">到着 {arrivalClock}</span>
-        </p>
+        {e.passed ? (
+          <p className="spot-eta">
+            <strong className="spot-passed-label">通過済み</strong>
+          </p>
+        ) : (
+          <p className="spot-eta">
+            あと <strong>{e.eta}分</strong>
+            <span className="spot-arrival">到着 {arrivalClock}</span>
+          </p>
+        )}
         <p
           className={`spot-availability spot-availability-${e.availability}`}
         >
@@ -577,19 +686,21 @@ function SpotCard({
         </p>
       </div>
 
+      {spot.basis && <p className="spot-basis">根拠：{spot.basis}</p>}
+      {spot.reports && (
+        <p className="spot-basis spot-basis-report">
+          根拠：ドライバー報告 {spot.reports.count}件 ・ {spot.reports.freshness}
+        </p>
+      )}
+
       <ul className="quality-tags" aria-label="休憩設備・特徴">
         {spot.qualities.map((q) => (
-          <li key={q} className="quality-tag">
-            {q}
+          <li key={q.label} className="quality-tag">
+            {q.label}
+            {q.hours && <span className="quality-hours">{q.hours}</span>}
           </li>
         ))}
       </ul>
-
-      {spot.reports && (
-        <p className="spot-reports">
-          ドライバー報告 {spot.reports.count}件 ・ {spot.reports.freshness}
-        </p>
-      )}
 
       {spot.category === 'sg' && (
         <p className="spot-relay">
@@ -598,7 +709,10 @@ function SpotCard({
         </p>
       )}
 
-      {!e.reachable && (
+      {e.passed && (
+        <p className="spot-reason spot-reason-out">通過済みのため候補外です</p>
+      )}
+      {!e.passed && !e.reachable && (
         <p className="spot-reason spot-reason-out">
           430期限（あと{formatDuration(remaining)}）に間に合わないため候補外
         </p>
@@ -617,13 +731,9 @@ function SpotCard({
 export default function App() {
   const [state, setState] = useState<SimState>(INITIAL_STATE);
 
-  const elapsed = Math.min(
-    LIMIT_MIN,
-    INITIAL_ELAPSED_MIN + 30 * state.advances,
-  );
+  const elapsed = state.elapsed430;
   const remaining = LIMIT_MIN - elapsed;
-  const currentAbsMin = DEPARTURE_MIN + elapsed;
-  const currentClock = formatClock(currentAbsMin);
+  const currentClock = formatClock(state.clockAbs);
 
   const spots: Spot[] = useMemo(
     () => (state.reportAdded ? [...INITIAL_SPOTS, REPORT_SPOT] : INITIAL_SPOTS),
@@ -634,12 +744,12 @@ export default function App() {
     () =>
       evaluateSpots(
         spots,
-        state.advances,
+        state.driveProgress,
         state.fullIds,
-        state.addedAdvanceById,
+        state.addedPosById,
         remaining,
       ),
-    [spots, state.advances, state.fullIds, state.addedAdvanceById, remaining],
+    [spots, state.driveProgress, state.fullIds, state.addedPosById, remaining],
   );
 
   const recommendation = useMemo(
@@ -648,13 +758,14 @@ export default function App() {
   );
 
   // 今日の休憩プラン: プラン先が有効な間はそれを第1候補とし、
-  // 満車・到達不可になったら現在のおすすめへ自動で組み替える。
+  // 満車・到達不可・通過になったら現在のおすすめへ自動で組み替える。
   const planSpot = useMemo(
     () => evaluated.find((e) => e.spot.isPlan),
     [evaluated],
   );
   const planValid =
     planSpot !== undefined &&
+    !planSpot.passed &&
     planSpot.reachable &&
     planSpot.availability !== 'full';
   const planPrimary = planValid ? planSpot : recommendation;
@@ -666,14 +777,39 @@ export default function App() {
 
   const handleAdvance = () => {
     setState((s) => {
-      const nextElapsed = Math.min(
-        LIMIT_MIN,
-        INITIAL_ELAPSED_MIN + 30 * (s.advances + 1),
-      );
+      // 休憩中: 時計だけが進み、休憩の残り時間が減る
+      if (s.rest) {
+        const restRemaining = s.rest.remainingMin - 30;
+        if (restRemaining <= 0) {
+          return {
+            ...s,
+            clockAbs: s.clockAbs + 30,
+            rest: null,
+            elapsed430: 0,
+            message: {
+              kind: 'success',
+              text: '休憩が完了しました。430タイマーをリセットします。',
+            },
+          };
+        }
+        return {
+          ...s,
+          clockAbs: s.clockAbs + 30,
+          rest: { ...s.rest, remainingMin: restRemaining },
+          message: {
+            kind: 'info',
+            text: `休憩中です。休憩の残り時間はあと${restRemaining}分です。`,
+          },
+        };
+      }
+      // 走行中: 時計・現在位置・連続運転がそろって進む
+      const nextElapsed = Math.min(LIMIT_MIN, s.elapsed430 + 30);
       const nextRemaining = LIMIT_MIN - nextElapsed;
       return {
         ...s,
-        advances: s.advances + 1,
+        clockAbs: s.clockAbs + 30,
+        driveProgress: s.driveProgress + 30,
+        elapsed430: nextElapsed,
         message: {
           kind: 'info',
           text:
@@ -686,15 +822,15 @@ export default function App() {
   };
 
   const handleFull = () => {
-    if (!recommendation) return;
+    if (!recommendation || state.rest) return;
     const oldName = recommendation.spot.name;
     const nextFull = new Set(state.fullIds);
     nextFull.add(recommendation.spot.id);
     const nextEvaluated = evaluateSpots(
       spots,
-      state.advances,
+      state.driveProgress,
       nextFull,
-      state.addedAdvanceById,
+      state.addedPosById,
       remaining,
     );
     const nextRec = pickRecommendation(nextEvaluated);
@@ -712,16 +848,38 @@ export default function App() {
 
   const handleReport = () => {
     setState((s) => {
-      if (s.reportAdded) return s;
-      const added = new Map(s.addedAdvanceById);
-      added.set(REPORT_SPOT.id, s.advances);
+      if (s.reportAdded || s.rest) return s;
+      const added = new Map(s.addedPosById);
+      // 追加時点の現在位置から etaBase 分先にスポットを置く
+      added.set(REPORT_SPOT.id, s.driveProgress + REPORT_SPOT.etaBase);
       return {
         ...s,
         reportAdded: true,
-        addedAdvanceById: added,
+        addedPosById: added,
         message: {
           kind: 'success',
           text: `新しいドライバー報告が届きました：「${REPORT_SPOT.name}」（報告${REPORT_SPOT.reports?.count}件・たった今）。候補に組み込みました。`,
+        },
+      };
+    });
+  };
+
+  const handleStartRest = (target: EvaluatedSpot) => {
+    setState((s) => {
+      if (s.rest) return s;
+      // 第1候補まで走行して到着した扱いで休憩に入る
+      return {
+        ...s,
+        clockAbs: s.clockAbs + target.eta,
+        driveProgress: target.pos,
+        rest: {
+          spotId: target.spot.id,
+          spotName: target.spot.name,
+          remainingMin: REST_MIN,
+        },
+        message: {
+          kind: 'info',
+          text: `「${target.spot.name}」に到着しました。休憩を開始します。`,
         },
       };
     });
@@ -733,23 +891,21 @@ export default function App() {
     <div className="app">
       <Header />
       <main className="layout">
+        {state.rest && <RestCard rest={state.rest} />}
         <div className="layout-left">
           <PlanCard
             planSpot={planSpot}
             primary={planPrimary ?? null}
             backup={planBackup}
             changed={planChanged}
-            currentAbsMin={currentAbsMin}
+            clockAbs={state.clockAbs}
             remaining={remaining}
+            onStartRest={handleStartRest}
+            resting={state.rest !== null}
           />
           <OperationCard
             elapsed={elapsed}
             remaining={remaining}
-            currentClock={currentClock}
-          />
-          <RouteTimeline
-            evaluated={evaluated}
-            recommendedId={recommendation?.spot.id ?? null}
             currentClock={currentClock}
           />
           <Controls
@@ -757,9 +913,15 @@ export default function App() {
             onFull={handleFull}
             onReport={handleReport}
             onReset={handleReset}
-            canAdvance={remaining > 0}
+            canAdvance={state.rest !== null || remaining > 0}
             canFull={recommendation !== null}
             reportDone={state.reportAdded}
+            resting={state.rest !== null}
+          />
+          <RouteTimeline
+            evaluated={evaluated}
+            recommendedId={recommendation?.spot.id ?? null}
+            currentClock={currentClock}
           />
         </div>
 
@@ -773,42 +935,6 @@ export default function App() {
             </p>
           )}
 
-          <section
-            className="recommendation"
-            aria-label="現在のおすすめ休憩候補"
-          >
-            <h2 className="recommendation-title">現在のおすすめ</h2>
-            {recommendation ? (
-              <>
-                <p className="recommendation-name">
-                  {recommendation.spot.name}
-                  <span className="recommendation-type">
-                    {CATEGORY_LABEL[recommendation.spot.category]}
-                  </span>
-                </p>
-                <p className="recommendation-meta">
-                  あと{recommendation.eta}分 ・ 到着{' '}
-                  {formatClock(currentAbsMin + recommendation.eta)} ・ 空き予測{' '}
-                  {AVAILABILITY_META[recommendation.availability].symbol}（
-                  {AVAILABILITY_META[recommendation.availability].label}）
-                </p>
-                <p className="recommendation-reason">
-                  {recommendationReason(recommendation)}
-                </p>
-                {recommendation.spot.category === 'sg' && (
-                  <p className="recommendation-relay">
-                    <SwapIcon />
-                    {RELAY_NOTE}
-                  </p>
-                )}
-              </>
-            ) : (
-              <p className="recommendation-empty">
-                430期限内に到着できる空き候補がありません。安全な場所で早めに休憩してください。
-              </p>
-            )}
-          </section>
-
           <section aria-label="休憩候補の一覧">
             <h2 className="list-title">
               この先の休憩候補
@@ -816,6 +942,10 @@ export default function App() {
                 到着が近い順 ・ 候補は合法的に停められる場所のみ
               </span>
             </h2>
+            <p className="list-legend">
+              空き予測の凡例：◎ 空きに余裕 ／ ○ 空きあり ／ △ 混雑 ／ ×
+              満車予測
+            </p>
             <div className="spot-list">
               {evaluated.map((e) => (
                 <SpotCard
@@ -823,7 +953,7 @@ export default function App() {
                   e={e}
                   isRecommended={e.spot.id === recommendation?.spot.id}
                   isPlanTarget={e.spot.id === planPrimary?.spot.id}
-                  arrivalClock={formatClock(currentAbsMin + e.eta)}
+                  arrivalClock={formatClock(state.clockAbs + e.eta)}
                   remaining={remaining}
                 />
               ))}

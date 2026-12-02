@@ -1058,3 +1058,163 @@ body {
     font-size: 20px;
   }
 }
+
+/* ---------- v2.1 additions ---------- */
+
+/* Rest card（レイアウト全幅） */
+.rest-card {
+  grid-column: 1 / -1;
+  border-color: var(--green);
+  background: linear-gradient(180deg, #0f2b26, var(--bg-panel));
+}
+
+.rest-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+
+.rest-title {
+  margin: 0;
+}
+
+.badge-rest {
+  background: rgba(52, 211, 153, 0.18);
+  color: var(--green);
+}
+
+.rest-count {
+  margin: 0;
+  font-size: 16px;
+}
+
+.rest-count strong {
+  font-size: 24px;
+  margin: 0 2px;
+}
+
+.rest-progress {
+  margin-top: 12px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-chip);
+  overflow: hidden;
+}
+
+.rest-progress-fill {
+  height: 100%;
+  background: var(--green);
+  border-radius: 999px;
+  transition: width 0.4s ease;
+}
+
+.rest-hint {
+  margin: 12px 0 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--green);
+}
+
+.rest-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+/* Plan card: 運行管理者共有・おすすめ理由・休憩ボタン */
+.plan-shared {
+  margin: 0 0 16px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--teal);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-shared-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--teal);
+  flex-shrink: 0;
+}
+
+.plan-entry-reason {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: var(--text-sub);
+}
+
+.btn-rest {
+  margin-top: 12px;
+  background: var(--green);
+  color: #06231a;
+  min-height: 44px;
+  padding: 8px 20px;
+  font-size: 14px;
+}
+
+.btn-rest:hover:not(:disabled) {
+  background: #5eead4;
+}
+
+/* Timer: 用語補足と課題の背景 */
+.timer-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.operation-background {
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+/* Spot list: 凡例・根拠・営業時間・通過済み */
+.list-legend {
+  margin: -8px 0 16px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.spot-basis {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.spot-basis-report {
+  color: var(--violet);
+}
+
+.quality-hours {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.spot-card-passed {
+  opacity: 0.5;
+}
+
+.spot-passed-label {
+  font-size: 16px;
+  color: var(--text-sub);
+}
+
+/* Timeline: 通過済み */
+.timeline-dot-passed {
+  border-color: var(--border);
+  background: var(--bg-chip);
+}
+
+.timeline-item-passed .timeline-name,
+.timeline-item-passed .timeline-meta {
+  color: var(--text-faint);
+}
