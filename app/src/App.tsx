@@ -1,20 +1,22 @@
 import { useMemo, useState } from 'react';
 import {
   AVAILABILITY_META,
+  CATEGORY_LABEL,
   DEPARTURE_MIN,
   INITIAL_ELAPSED_MIN,
   INITIAL_SPOTS,
   LIMIT_MIN,
   REPORT_SPOT,
-  TYPE_LABEL,
   evaluateSpots,
   formatClock,
   formatDuration,
+  pickBackup,
   pickRecommendation,
   recommendationReason,
   shortReason,
   type EvaluatedSpot,
   type Spot,
+  type SpotCategory,
 } from './data';
 
 interface SimMessage {
@@ -37,6 +39,109 @@ const INITIAL_STATE: SimState = {
   addedAdvanceById: new Map(),
   message: null,
 };
+
+/** 中継輸送の交替拠点コンセプトの一文（SG拠点に表示） */
+const RELAY_NOTE = '中継輸送の交替拠点としても使える想定';
+
+/* ---------- Icons (inline SVG, 装飾用) ---------- */
+
+function CategoryIcon({ category }: { category: SpotCategory }) {
+  const common = {
+    width: 14,
+    height: 14,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 2,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true,
+    focusable: false,
+  };
+  switch (category) {
+    case 'sapa':
+      // パーキングの「P」
+      return (
+        <svg {...common}>
+          <path d="M9 20V5h5.2a4 4 0 0 1 0 8H9" />
+        </svg>
+      );
+    case 'sg':
+      // 営業所ビル
+      return (
+        <svg {...common}>
+          <path d="M5 21V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v17" />
+          <path d="M15 9h3a1 1 0 0 1 1 1v11" />
+          <path d="M3 21h18" />
+          <path d="M8.5 7h3M8.5 11h3M8.5 15h3" />
+        </svg>
+      );
+    case 'store':
+      // 店舗（屋根＋箱）
+      return (
+        <svg {...common}>
+          <path d="M4 9l1.2-4h13.6L20 9" />
+          <path d="M4 9a2.6 2.6 0 0 0 5.2 0A2.6 2.6 0 0 0 14.8 9 2.6 2.6 0 0 0 20 9" />
+          <path d="M5.5 12v9h13v-9" />
+          <path d="M9.5 21v-5h5v5" />
+        </svg>
+      );
+    case 'report':
+      // ドライバーからの報告（吹き出し）
+      return (
+        <svg {...common}>
+          <path d="M20 12a8 8 0 1 0-3.5 6.6L20 20l-.7-3.2c.5-1.4.7-3 .7-4.8z" />
+          <path d="M8.5 11h.01M12 11h.01M15.5 11h.01" strokeWidth={2.6} />
+        </svg>
+      );
+  }
+}
+
+function TruckIcon() {
+  return (
+    <svg
+      width={18}
+      height={18}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable={false}
+      className="timeline-truck"
+    >
+      <path d="M2 6h12v10H2z" />
+      <path d="M14 10h4l3 3v3h-7" />
+      <circle cx={6.5} cy={18} r={1.8} />
+      <circle cx={17} cy={18} r={1.8} />
+    </svg>
+  );
+}
+
+function SwapIcon() {
+  return (
+    <svg
+      width={16}
+      height={16}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable={false}
+      className="relay-icon"
+    >
+      <path d="M4 7h13l-3-3" />
+      <path d="M20 17H7l3 3" />
+    </svg>
+  );
+}
+
+/* ---------- Header ---------- */
 
 function Header() {
   return (
@@ -64,6 +169,188 @@ function Header() {
   );
 }
 
+/* ---------- Plan card (Feature A) ---------- */
+
+function PlanEntry({
+  label,
+  e,
+  currentAbsMin,
+  remaining,
+}: {
+  label: string;
+  e: EvaluatedSpot;
+  currentAbsMin: number;
+  remaining: number;
+}) {
+  const margin = remaining - e.eta;
+  return (
+    <div className="plan-entry">
+      <span className="plan-entry-label">{label}</span>
+      <div className="plan-entry-body">
+        <p className="plan-entry-name">
+          {e.spot.name}
+          <span className={`badge badge-cat badge-cat-${e.spot.category}`}>
+            <CategoryIcon category={e.spot.category} />
+            {CATEGORY_LABEL[e.spot.category]}
+          </span>
+        </p>
+        <p className="plan-entry-meta">
+          到着 {formatClock(currentAbsMin + e.eta)}（あと{e.eta}分）
+          {label === '第1候補' &&
+            ` ・ 到着後も430期限まで${formatDuration(margin)}の余裕`}
+        </p>
+        {e.spot.category === 'sg' && (
+          <p className="plan-relay">
+            <SwapIcon />
+            {RELAY_NOTE}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PlanCard({
+  planSpot,
+  primary,
+  backup,
+  changed,
+  currentAbsMin,
+  remaining,
+}: {
+  planSpot: EvaluatedSpot | undefined;
+  primary: EvaluatedSpot | null;
+  backup: EvaluatedSpot | null;
+  changed: boolean;
+  currentAbsMin: number;
+  remaining: number;
+}) {
+  const changeReason =
+    planSpot && planSpot.availability === 'full'
+      ? `${planSpot.spot.name}が満車予測になったため、プランを変更しました`
+      : planSpot
+        ? `${planSpot.spot.name}が430期限に間に合わなくなったため、プランを変更しました`
+        : null;
+  return (
+    <section
+      className={`card plan-card${changed ? ' plan-card-changed' : ''}`}
+      aria-label="今日の休憩プラン"
+    >
+      <div className="plan-head">
+        <h2 className="card-title plan-title">今日の休憩プラン</h2>
+        {changed ? (
+          <span className="badge badge-plan-changed">プラン変更</span>
+        ) : (
+          <span className="badge badge-plan-ok">出発前プラン</span>
+        )}
+      </div>
+      {changed && changeReason && (
+        <p className="plan-change-reason">{changeReason}</p>
+      )}
+      {primary ? (
+        <div className="plan-entries">
+          <PlanEntry
+            label="第1候補"
+            e={primary}
+            currentAbsMin={currentAbsMin}
+            remaining={remaining}
+          />
+          {backup && (
+            <PlanEntry
+              label="振替"
+              e={backup}
+              currentAbsMin={currentAbsMin}
+              remaining={remaining}
+            />
+          )}
+        </div>
+      ) : (
+        <p className="plan-empty">
+          430期限内に到着できる候補がありません。安全な場所で早めに休憩してください。
+        </p>
+      )}
+      <p className="plan-note">
+        出発前に休憩場所を運行計画へ組み込む想定です。状況が変われば自動で組み替えます。
+      </p>
+    </section>
+  );
+}
+
+/* ---------- Operation / timer ring ---------- */
+
+function TimerRing({
+  elapsed,
+  remaining,
+}: {
+  elapsed: number;
+  remaining: number;
+}) {
+  const level = remaining > 60 ? 'ok' : remaining > 30 ? 'warn' : 'danger';
+  const levelLabel =
+    level === 'ok' ? '余裕あり' : level === 'warn' ? '注意' : '警告';
+  const size = 176;
+  const stroke = 13;
+  const r = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * r;
+  const frac = Math.min(1, elapsed / LIMIT_MIN);
+  return (
+    <div className="timer">
+      <div className="timer-head">
+        <p className="timer-label">430休憩まで（連続運転の上限）</p>
+        <p className={`timer-level timer-level-${level}`}>{levelLabel}</p>
+      </div>
+      <div
+        className="timer-ring-wrap"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={LIMIT_MIN}
+        aria-valuenow={elapsed}
+        aria-label={`連続運転 ${formatDuration(elapsed)} 経過、残り ${formatDuration(remaining)}`}
+      >
+        <svg
+          className="timer-ring"
+          width={size}
+          height={size}
+          viewBox={`0 0 ${size} ${size}`}
+          aria-hidden="true"
+        >
+          <circle
+            className="timer-ring-track"
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            strokeWidth={stroke}
+          />
+          <circle
+            className={`timer-ring-fill timer-ring-fill-${level}`}
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={circumference * (1 - frac)}
+            transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          />
+        </svg>
+        <div className="timer-ring-center" aria-hidden="true">
+          <span className="timer-ring-caption">あと</span>
+          <strong className="timer-ring-value">
+            {formatDuration(remaining)}
+          </strong>
+          <span className="timer-ring-sub">で休憩が必要</span>
+        </div>
+      </div>
+      <p className="timer-detail">
+        連続運転 {formatDuration(elapsed)} 経過 ／ 上限{' '}
+        {formatDuration(LIMIT_MIN)}
+      </p>
+    </div>
+  );
+}
+
 function OperationCard({
   elapsed,
   remaining,
@@ -73,10 +360,6 @@ function OperationCard({
   remaining: number;
   currentClock: string;
 }) {
-  const level = remaining > 60 ? 'ok' : remaining > 30 ? 'warn' : 'danger';
-  const levelLabel =
-    level === 'ok' ? '余裕あり' : level === 'warn' ? '注意' : '警告';
-  const pct = Math.min(100, (elapsed / LIMIT_MIN) * 100);
   return (
     <section className="card operation-card" aria-label="運行状況と430タイマー">
       <div className="operation-route">
@@ -90,39 +373,12 @@ function OperationCard({
         </p>
         <p className="operation-now">現在 {currentClock}</p>
       </div>
-      <p className="operation-plan">
-        本日の休憩プラン：<strong>足柄SAで30分休憩（予定）</strong>
-      </p>
-
-      <div className="timer">
-        <div className="timer-head">
-          <p className="timer-label">430休憩まで（連続運転の上限）</p>
-          <p className={`timer-level timer-level-${level}`}>{levelLabel}</p>
-        </div>
-        <p className="timer-remaining">
-          あと <strong>{formatDuration(remaining)}</strong>
-        </p>
-        <div
-          className="timer-bar"
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={LIMIT_MIN}
-          aria-valuenow={elapsed}
-          aria-label={`連続運転 ${formatDuration(elapsed)} 経過、残り ${formatDuration(remaining)}`}
-        >
-          <div
-            className={`timer-bar-fill timer-bar-fill-${level}`}
-            style={{ width: `${pct}%` }}
-          />
-        </div>
-        <p className="timer-detail">
-          連続運転 {formatDuration(elapsed)} 経過 ／ 上限{' '}
-          {formatDuration(LIMIT_MIN)}
-        </p>
-      </div>
+      <TimerRing elapsed={elapsed} remaining={remaining} />
     </section>
   );
 }
+
+/* ---------- Route timeline ---------- */
 
 function RouteTimeline({
   evaluated,
@@ -140,7 +396,10 @@ function RouteTimeline({
         <li className="timeline-item timeline-item-now">
           <span className="timeline-dot timeline-dot-now" aria-hidden="true" />
           <div className="timeline-body">
-            <p className="timeline-name">現在位置</p>
+            <p className="timeline-name">
+              現在位置
+              <TruckIcon />
+            </p>
             <p className="timeline-meta">{currentClock} ・ 東名高速を走行中</p>
           </div>
         </li>
@@ -158,7 +417,7 @@ function RouteTimeline({
               className={`timeline-item timeline-item-${state}`}
             >
               <span
-                className={`timeline-dot timeline-dot-${state}`}
+                className={`timeline-dot timeline-dot-${state} timeline-dot-cat-${e.spot.category}`}
                 aria-hidden="true"
               />
               <div className="timeline-body">
@@ -194,6 +453,8 @@ function RouteTimeline({
     </section>
   );
 }
+
+/* ---------- Controls ---------- */
 
 function Controls({
   onAdvance,
@@ -251,14 +512,18 @@ function Controls({
   );
 }
 
+/* ---------- Spot card ---------- */
+
 function SpotCard({
   e,
   isRecommended,
+  isPlanTarget,
   arrivalClock,
   remaining,
 }: {
   e: EvaluatedSpot;
   isRecommended: boolean;
+  isPlanTarget: boolean;
   arrivalClock: string;
   remaining: number;
 }) {
@@ -266,6 +531,7 @@ function SpotCard({
   const avail = AVAILABILITY_META[e.availability];
   const className = [
     'spot-card',
+    `spot-card-cat-${spot.category}`,
     !e.reachable ? 'spot-card-out' : '',
     e.reachable && e.availability === 'full' ? 'spot-card-full' : '',
     isRecommended ? 'spot-card-recommended' : '',
@@ -285,12 +551,13 @@ function SpotCard({
           {spot.id === REPORT_SPOT.id && (
             <span className="badge badge-new">新着</span>
           )}
-          {spot.isPlan && <span className="badge badge-plan">本日のプラン</span>}
+          {isPlanTarget && <span className="badge badge-plan">本日のプラン</span>}
           {isRecommended && (
             <span className="badge badge-recommended">おすすめ</span>
           )}
-          <span className={`badge badge-type badge-type-${spot.type}`}>
-            {TYPE_LABEL[spot.type]}
+          <span className={`badge badge-cat badge-cat-${spot.category}`}>
+            <CategoryIcon category={spot.category} />
+            {CATEGORY_LABEL[spot.category]}
           </span>
         </div>
       </div>
@@ -324,6 +591,13 @@ function SpotCard({
         </p>
       )}
 
+      {spot.category === 'sg' && (
+        <p className="spot-relay">
+          <SwapIcon />
+          {RELAY_NOTE}
+        </p>
+      )}
+
       {!e.reachable && (
         <p className="spot-reason spot-reason-out">
           430期限（あと{formatDuration(remaining)}）に間に合わないため候補外
@@ -337,6 +611,8 @@ function SpotCard({
     </article>
   );
 }
+
+/* ---------- App ---------- */
 
 export default function App() {
   const [state, setState] = useState<SimState>(INITIAL_STATE);
@@ -369,6 +645,23 @@ export default function App() {
   const recommendation = useMemo(
     () => pickRecommendation(evaluated),
     [evaluated],
+  );
+
+  // 今日の休憩プラン: プラン先が有効な間はそれを第1候補とし、
+  // 満車・到達不可になったら現在のおすすめへ自動で組み替える。
+  const planSpot = useMemo(
+    () => evaluated.find((e) => e.spot.isPlan),
+    [evaluated],
+  );
+  const planValid =
+    planSpot !== undefined &&
+    planSpot.reachable &&
+    planSpot.availability !== 'full';
+  const planPrimary = planValid ? planSpot : recommendation;
+  const planChanged = !planValid;
+  const planBackup = useMemo(
+    () => pickBackup(evaluated, planPrimary?.spot.id ?? null),
+    [evaluated, planPrimary],
   );
 
   const handleAdvance = () => {
@@ -441,6 +734,14 @@ export default function App() {
       <Header />
       <main className="layout">
         <div className="layout-left">
+          <PlanCard
+            planSpot={planSpot}
+            primary={planPrimary ?? null}
+            backup={planBackup}
+            changed={planChanged}
+            currentAbsMin={currentAbsMin}
+            remaining={remaining}
+          />
           <OperationCard
             elapsed={elapsed}
             remaining={remaining}
@@ -482,7 +783,7 @@ export default function App() {
                 <p className="recommendation-name">
                   {recommendation.spot.name}
                   <span className="recommendation-type">
-                    {TYPE_LABEL[recommendation.spot.type]}
+                    {CATEGORY_LABEL[recommendation.spot.category]}
                   </span>
                 </p>
                 <p className="recommendation-meta">
@@ -494,6 +795,12 @@ export default function App() {
                 <p className="recommendation-reason">
                   {recommendationReason(recommendation)}
                 </p>
+                {recommendation.spot.category === 'sg' && (
+                  <p className="recommendation-relay">
+                    <SwapIcon />
+                    {RELAY_NOTE}
+                  </p>
+                )}
               </>
             ) : (
               <p className="recommendation-empty">
@@ -515,6 +822,7 @@ export default function App() {
                   key={e.spot.id}
                   e={e}
                   isRecommended={e.spot.id === recommendation?.spot.id}
+                  isPlanTarget={e.spot.id === planPrimary?.spot.id}
                   arrivalClock={formatClock(currentAbsMin + e.eta)}
                   remaining={remaining}
                 />

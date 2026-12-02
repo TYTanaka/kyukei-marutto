@@ -1,4 +1,6 @@
 export type SpotType = 'sapa' | 'sg' | 'report';
+/** 表示用のカテゴリ（アイコン・色分け用）。ロジックには使わない */
+export type SpotCategory = 'sapa' | 'sg' | 'store' | 'report';
 export type Availability = 'best' | 'good' | 'busy' | 'full';
 
 export interface Spot {
@@ -7,6 +9,8 @@ export interface Spot {
   /** カード上の補足表記（仮称など） */
   nameNote?: string;
   type: SpotType;
+  /** 表示用カテゴリ（アイコン・色分け） */
+  category: SpotCategory;
   /** 初期状態（シミュレーション開始時点）での「到着まで」分数 */
   etaBase: number;
   availability: Availability;
@@ -30,6 +34,13 @@ export const TYPE_LABEL: Record<SpotType, string> = {
   report: 'ドライバー報告',
 };
 
+export const CATEGORY_LABEL: Record<SpotCategory, string> = {
+  sapa: 'SA・PA',
+  sg: 'SG営業所',
+  store: '大型車OK店舗駐車場',
+  report: 'ドライバー報告スポット',
+};
+
 export const AVAILABILITY_META: Record<
   Availability,
   { symbol: string; label: string; score: number }
@@ -45,31 +56,35 @@ export const INITIAL_SPOTS: Spot[] = [
     id: 'kohoku',
     name: '港北PA',
     type: 'sapa',
+    category: 'sapa',
     etaBase: 15,
     availability: 'busy',
-    qualities: ['トイレ', 'コンビニ'],
+    qualities: ['トイレ', '大型車マス'],
   },
   {
     id: 'ebina',
     name: '海老名SA',
     type: 'sapa',
+    category: 'sapa',
     etaBase: 25,
     availability: 'good',
-    qualities: ['食堂', 'コンビニ', 'シャワー'],
+    qualities: ['食堂', 'シャワー', 'トイレ', '大型車マス'],
   },
   {
     id: 'sg-atsugi',
     name: 'SG営業所（厚木）',
     nameNote: '※仮称',
     type: 'sg',
+    category: 'sg',
     etaBase: 35,
     availability: 'best',
-    qualities: ['仮眠室', 'トイレ'],
+    qualities: ['仮眠室あり', 'シャワー', 'トイレ'],
   },
   {
     id: 'nakai',
     name: '中井PA',
     type: 'sapa',
+    category: 'sapa',
     etaBase: 40,
     availability: 'full',
     qualities: ['トイレ'],
@@ -78,27 +93,30 @@ export const INITIAL_SPOTS: Spot[] = [
     id: 'report-conveni',
     name: '国道沿いの大型車可コンビニ',
     type: 'report',
+    category: 'store',
     etaBase: 50,
     availability: 'good',
-    qualities: ['コンビニ', 'トイレ'],
+    qualities: ['トイレ', '大型車マス'],
     reports: { count: 12, freshness: '8分前' },
   },
   {
     id: 'ashigara',
     name: '足柄SA',
     type: 'sapa',
+    category: 'sapa',
     etaBase: 60,
     availability: 'best',
-    qualities: ['食堂', '入浴', '仮眠'],
+    qualities: ['仮眠可', '食堂', 'シャワー', 'トイレ'],
     isPlan: true,
   },
   {
     id: 'surugawan',
     name: '駿河湾沼津SA',
     type: 'sapa',
+    category: 'sapa',
     etaBase: 95,
     availability: 'best',
-    qualities: ['食堂', 'シャワー'],
+    qualities: ['食堂', 'シャワー', '静か', 'トイレ'],
   },
 ];
 
@@ -107,9 +125,10 @@ export const REPORT_SPOT: Spot = {
   id: 'report-oimatsuda',
   name: '大井松田IC近くの大型車可スペース',
   type: 'report',
+  category: 'report',
   etaBase: 45,
   availability: 'best',
-  qualities: ['トイレ', '静か'],
+  qualities: ['静か', 'トイレ', '大型車マス'],
   reports: { count: 3, freshness: 'たった今' },
 };
 
@@ -181,14 +200,32 @@ export function pickRecommendation(
   );
 }
 
+/** プランの振替先: おすすめと同じ基準で、指定した候補以外から最良のものを選ぶ */
+export function pickBackup(
+  evaluated: EvaluatedSpot[],
+  excludeId: string | null,
+): EvaluatedSpot | null {
+  const candidates = evaluated.filter(
+    (e) =>
+      e.reachable && e.availability !== 'full' && e.spot.id !== excludeId,
+  );
+  if (candidates.length === 0) return null;
+  return candidates.reduce((best, cur) =>
+    cur.score > best.score ||
+    (cur.score === best.score && cur.eta < best.eta)
+      ? cur
+      : best,
+  );
+}
+
 /** おすすめ理由の一言 */
 export function recommendationReason(e: EvaluatedSpot): string {
   const q = e.spot.qualities;
   if (e.spot.type === 'sg') {
-    return '自社拠点なので確実に停められます。仮眠室・トイレも使えます';
+    return '自社拠点なので確実に停められます。仮眠室・シャワー・トイレも使えます';
   }
   if (e.spot.id === 'ashigara') {
-    return '期限まで余裕があり、空き予測◎。入浴・仮眠もできます';
+    return '期限まで余裕があり、空き予測◎。シャワー・仮眠もできます';
   }
   const avail = AVAILABILITY_META[e.availability];
   const qualityText =
